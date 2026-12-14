@@ -18,6 +18,7 @@ namespace linalg {
         /// @brief Elementwise-classification opt-in.
         /// @note If element (i,j) depends only on the same cell of `mat`, `depends_on`-triggered aliasing never needs a temp buffer for this leaf.
         static constexpr bool is_elementwise = true;
+        static constexpr bool has_terminal = false;
 
 	    /// @brief Constructor.
 	    /// @param m The reference to be assigned.
@@ -53,11 +54,12 @@ namespace linalg {
         /// @brief Storage of the view (by value).
         MatrixView<T, L, Trans, Conj, Mutable> view;
 
-        static constexpr bool is_elementwise = true;
+        static constexpr bool is_elementwise = false;
+        static constexpr bool has_terminal = false;
 
         /// @brief Constructor from a `MatrixView` object.
         /// @param v The view.
-        explicit MatViewExpr(const MatrixView<T, L, Trans, Conj, Mutable>& v) : view(v) {};
+        explicit MatViewExpr(const MatrixView<T, L, Trans, Conj>& v) : view(v) {};
 
         /// @brief Conversion operator.
         /// @note  Implicit conversion to non-owning view, with mutable -> const allowed.
@@ -98,7 +100,8 @@ namespace linalg {
         detail::operand_t<E1> e1;
         detail::operand_t<E2> e2;
 
-        static constexpr bool is_elementwise = true;
+        static constexpr bool is_elementwise = detail::expr_is_elementwise_v<E1> && detail::expr_is_elementwise_v<E2>;
+        static constexpr bool has_terminal = detail::expr_has_terminal_v<E1> || detail::expr_has_terminal_v<E2>;
 
         MatAddExpr(const E1& a, const E2& b) : e1(a), e2(b) { BOUNDS_CHECK(e1.rows() == e2.rows() && e1.cols() == e2.cols()); };
 
@@ -127,7 +130,8 @@ namespace linalg {
         detail::operand_t<E1> e1;
         detail::operand_t<E2> e2;
  
-        static constexpr bool is_elementwise = true;
+        static constexpr bool is_elementwise = detail::expr_is_elementwise_v<E1> && detail::expr_is_elementwise_v<E2>;
+        static constexpr bool has_terminal = detail::expr_has_terminal_v<E1> || detail::expr_has_terminal_v<E2>;
  
         MatSubExpr(const E1& a, const E2& b) : e1(a), e2(b) { BOUNDS_CHECK(e1.rows() == e2.rows() && e1.cols() == e2.cols()); };
 
@@ -157,7 +161,8 @@ namespace linalg {
         detail::operand_t<E1> e1;
         detail::operand_t<E2> e2;
 
-        static constexpr bool is_elementwise = true;
+        static constexpr bool is_elementwise = detail::expr_is_elementwise_v<E1> && detail::expr_is_elementwise_v<E2>;
+        static constexpr bool has_terminal = detail::expr_has_terminal_v<E1> || detail::expr_has_terminal_v<E2>;
 
         MatMulExpr(const E1& a, const E2& b) : e1(a), e2(b) { BOUNDS_CHECK(e1.rows() == e2.rows() && e1.cols() == e2.cols()); };
 
@@ -186,7 +191,8 @@ namespace linalg {
         T scalar;
         detail::operand_t<E> expr;
 
-        static constexpr bool is_elementwise = true;
+        static constexpr bool is_elementwise = detail::expr_is_elementwise_v<E>;
+        static constexpr bool has_terminal = detail::expr_has_terminal_v<E>;
 
         ScMatMulExpr(T s, const E& e) : scalar(s), expr(e) {};
 
@@ -198,7 +204,7 @@ namespace linalg {
         /// @param j Column index.
         /// @return Product at the given indices: `expr(i, j) * scalar`
         LINALG_INLINE
-        T operator()(size_t i, size_t j) const { return expr(i, j) * scalar; };
+        auto operator()(size_t i, size_t j) const { return detail::scalar_mul(expr(i, j), scalar); };
 
 		/// @brief Aliasing detection utility.
 		/// @param p Wildcard pointer.
@@ -217,6 +223,7 @@ namespace linalg {
 
         // NOT elementwise: cell (i,j) reduces over an entire row of `a` and column of `b`.
         static constexpr bool is_elementwise = false;
+        static constexpr bool has_terminal = true;
 
         GemmExpr(const E1& a0, const E2& b0) : a(a0), b(b0) { BOUNDS_CHECK(a.cols() == b.rows()); };
 
@@ -275,7 +282,8 @@ namespace linalg {
         detail::operand_t<E1> e1;
         detail::operand_t<E2> e2;
 
-        static constexpr bool is_elementwise = true;
+        static constexpr bool is_elementwise = detail::expr_is_elementwise_v<E1> && detail::expr_is_elementwise_v<E2>;
+        static constexpr bool has_terminal = detail::expr_has_terminal_v<E1> || detail::expr_has_terminal_v<E2>;
 
         MatDivExpr(const E1& a, const E2& b) : e1(a), e2(b) { BOUNDS_CHECK(e1.rows() == e2.rows() && e1.cols() == e2.cols()); };
 
@@ -322,7 +330,8 @@ namespace linalg {
         S scalar;
         detail::operand_t<E> expr;
 
-        static constexpr bool is_elementwise = true;
+        static constexpr bool is_elementwise = detail::expr_is_elementwise_v<E>;
+        static constexpr bool has_terminal = detail::expr_has_terminal_v<E>;
 
         ScMatDivLeft(S s, const E& e) : scalar(s), expr(e) {};
 
@@ -334,7 +343,7 @@ namespace linalg {
         /// @param j Column index.
         /// @return Product at the given indices: `scalar / expr(i, j)`
         LINALG_INLINE
-        auto operator()(size_t i, size_t j) const { return scalar / expr(i, j); };
+        auto operator()(size_t i, size_t j) const { return detail::scalar_div(scalar, expr(i, j)); };
 
 		/// @brief Aliasing detection utility.
 		/// @param p Wildcard pointer.
@@ -350,7 +359,8 @@ namespace linalg {
 
     template<typename S, typename E> requires Scalar<S>
     auto operator/(const MatExpr<E>& e, S s) {
-        return ScMatMulExpr<decltype(S(1) / s), E>(S(1) / s, e.self());
+        using Inv = detail::inverse_type_t<S>;
+        return ScMatMulExpr<Inv, E>(Inv(1) / static_cast<Inv>(s), e.self());
     };
 
     /// @brief Unary expression for applying elementwise operations/functions on matrices.
@@ -361,7 +371,8 @@ namespace linalg {
         F func;
         detail::operand_t<E> expr;
 
-        static constexpr bool is_elementwise = true;
+        static constexpr bool is_elementwise = detail::expr_is_elementwise_v<E>;
+        static constexpr bool has_terminal = detail::expr_has_terminal_v<E>;
 
         UnaryMatExpr(F f, const E& e) : func(f), expr(e) {};
 
@@ -389,7 +400,8 @@ namespace linalg {
         detail::operand_t<E> expr;
         int k; //offset
 
-        static constexpr bool is_elementwise = true;
+        static constexpr bool is_elementwise = detail::expr_is_elementwise_v<E>;
+        static constexpr bool has_terminal = detail::expr_has_terminal_v<E>;
 
         TriuExpr(const E& e, int k_) : expr(e), k(k_) {};
 
@@ -417,7 +429,8 @@ namespace linalg {
         detail::operand_t<E> expr; 
         int k; // offset
 
-        static constexpr bool is_elementwise = true;
+        static constexpr bool is_elementwise = detail::expr_is_elementwise_v<E>;
+        static constexpr bool has_terminal = detail::expr_has_terminal_v<E>;
 
         TrilExpr(const E& e, int k_) : expr(e), k(k_) {};
 

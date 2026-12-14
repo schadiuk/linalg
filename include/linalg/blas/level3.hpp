@@ -2,6 +2,7 @@
 
 #include <linalg/blas/level1.hpp>
 #include <linalg/blas/level2.hpp>
+#include <deque>
 
 namespace linalg {
     namespace detail {
@@ -369,6 +370,122 @@ namespace linalg {
     Matrix<T, L>& Matrix<T, L>::operator=(const MatSubExpr<GemmExpr<Ea, Eb>, E>& expr) {
         BOUNDS_CHECK(rows_ == expr.rows() && cols_ == expr.cols());
         return assign_gemm_accumulate(expr.e2, T(1), expr.e1.a, expr.e1.b, T(-1));
+    };
+
+
+    // GEMM +- GEMM. Operands are only read before the destination is first written unless they alias it, in which case a temporary is used.
+    template<typename T, Layout L> requires Scalar<T>
+    template<typename Ea, typename Eb, typename Ec, typename Ed>
+    Matrix<T, L>::Matrix(const MatAddExpr<GemmExpr<Ea, Eb>, GemmExpr<Ec, Ed>>& expr) : Matrix(expr.e1) {
+        gemm(T(1), expr.e2.a, expr.e2.b, T(1), *this);
+    };
+    template<typename T, Layout L> requires Scalar<T>
+    template<typename Ea, typename Eb, typename Ec, typename Ed>
+    Matrix<T, L>& Matrix<T, L>::operator=(const MatAddExpr<GemmExpr<Ea, Eb>, GemmExpr<Ec, Ed>>& expr) {
+        BOUNDS_CHECK(rows_ == expr.rows() && cols_ == expr.cols());
+        Matrix<T, L> tmp(expr);          // fresh buffer: never aliases operands.
+        *this = std::move(tmp);
+        return *this;
+    };
+
+    template<typename T, Layout L> requires Scalar<T>
+    template<typename Ea, typename Eb, typename Ec, typename Ed>
+    Matrix<T, L>::Matrix(const MatSubExpr<GemmExpr<Ea, Eb>, GemmExpr<Ec, Ed>>& expr) : Matrix(expr.e1) {
+        gemm(T(-1), expr.e2.a, expr.e2.b, T(1), *this);
+    };
+    template<typename T, Layout L> requires Scalar<T>
+    template<typename Ea, typename Eb, typename Ec, typename Ed>
+    Matrix<T, L>& Matrix<T, L>::operator=(const MatSubExpr<GemmExpr<Ea, Eb>, GemmExpr<Ec, Ed>>& expr) {
+        BOUNDS_CHECK(rows_ == expr.rows() && cols_ == expr.cols());
+        Matrix<T, L> tmp(expr);
+        *this = std::move(tmp);
+        return *this;
+    };
+
+    namespace detail {
+        /// @brief Workspace for lowering matrix trees: owns the temporaries that BLAS terminals are evaluated into.
+        template<typename T, Layout L>
+        struct MatLowerWS { std::deque<Matrix<T, L>> store; };
+
+        // Leaves.
+        template<typename T, Layout L, typename U, Layout LL>
+        LINALG_INLINE MatRef<U, LL> lower_mat(const Matrix<U, LL>& m, MatLowerWS<T, L>&) { return MatRef<U, LL>(m); };
+        template<typename T, Layout L, typename U, Layout LL>
+        LINALG_INLINE MatRef<U, LL> lower_mat(const MatRef<U, LL>& m, MatLowerWS<T, L>&) { return m; };
+        template<typename T, Layout L, typename U, Layout LL, bool Tr, bool Cj, bool Mu>
+        LINALG_INLINE MatrixView<U, LL, Tr, Cj, Mu> lower_mat(const MatrixView<U, LL, Tr, Cj, Mu>& v, MatLowerWS<T, L>&) { return v; };
+        template<typename T, Layout L, typename U, Layout LL, bool Tr, bool Cj, bool Mu>
+        LINALG_INLINE MatViewExpr<U, LL, Tr, Cj, Mu> lower_mat(const MatViewExpr<U, LL, Tr, Cj, Mu>& v, MatLowerWS<T, L>&) { return v; };
+
+        // Terminal: evaluated now, by GEMM, into a workspace temporary. Its operands are not descended into.
+        template<typename T, Layout L, typename E1, typename E2>
+        MatRef<T, L> lower_mat(const GemmExpr<E1, E2>& n, MatLowerWS<T, L>& ws) {
+            ws.store.emplace_back(n);
+            return MatRef<T, L>(ws.store.back());
+        };
+
+        // Interior nodes: rebuilt over lowered children.
+        template<typename T, Layout L, typename E1, typename E2>
+        auto lower_mat(const MatAddExpr<E1, E2>& n, MatLowerWS<T, L>& ws) {
+            auto a = lower_mat(n.e1, ws); auto b = lower_mat(n.e2, ws);
+            return MatAddExpr<decltype(a), decltype(b)>(a, b);
+        };
+        template<typename T, Layout L, typename E1, typename E2>
+        auto lower_mat(const MatSubExpr<E1, E2>& n, MatLowerWS<T, L>& ws) {
+            auto a = lower_mat(n.e1, ws); auto b = lower_mat(n.e2, ws);
+            return MatSubExpr<decltype(a), decltype(b)>(a, b);
+        };
+        template<typename T, Layout L, typename E1, typename E2>
+        auto lower_mat(const MatMulExpr<E1, E2>& n, MatLowerWS<T, L>& ws) {
+            auto a = lower_mat(n.e1, ws); auto b = lower_mat(n.e2, ws);
+            return MatMulExpr<decltype(a), decltype(b)>(a, b);
+        };
+        template<typename T, Layout L, typename E1, typename E2>
+        auto lower_mat(const MatDivExpr<E1, E2>& n, MatLowerWS<T, L>& ws) {
+            auto a = lower_mat(n.e1, ws); auto b = lower_mat(n.e2, ws);
+            return MatDivExpr<decltype(a), decltype(b)>(a, b);
+        };
+        template<typename T, Layout L, typename S, typename E>
+        auto lower_mat(const ScMatMulExpr<S, E>& n, MatLowerWS<T, L>& ws) {
+            auto a = lower_mat(n.expr, ws);
+            return ScMatMulExpr<S, decltype(a)>(n.scalar, a);
+        };
+        template<typename T, Layout L, typename S, typename E> requires Scalar<S>
+        auto lower_mat(const ScMatDivLeft<S, E>& n, MatLowerWS<T, L>& ws) {
+            auto a = lower_mat(n.expr, ws);
+            return ScMatDivLeft<S, decltype(a)>(n.scalar, a);
+        };
+        template<typename T, Layout L, typename F, typename E>
+        auto lower_mat(const UnaryMatExpr<F, E>& n, MatLowerWS<T, L>& ws) {
+            auto a = lower_mat(n.expr, ws);
+            return UnaryMatExpr<F, decltype(a)>(n.func, a);
+        };
+        template<typename T, Layout L, typename E>
+        auto lower_mat(const TriuExpr<E>& n, MatLowerWS<T, L>& ws) {
+            auto a = lower_mat(n.expr, ws);
+            return TriuExpr<decltype(a)>(a, n.k);
+        };
+        template<typename T, Layout L, typename E>
+        auto lower_mat(const TrilExpr<E>& n, MatLowerWS<T, L>& ws) {
+            auto a = lower_mat(n.expr, ws);
+            return TrilExpr<decltype(a)>(a, n.k);
+        };
+    };
+
+    template<typename T, Layout L> requires Scalar<T>
+    template<typename E>
+    void Matrix<T, L>::assign_lowered_(const E& e) {
+        detail::MatLowerWS<T, L> ws;
+        auto low = detail::lower_mat(e, ws);   // every BLAS terminal is complete here, before `*this` is written.
+        *this = low;                           // `low` has no terminals: elementwise / aliasing-checked path.
+    };
+
+    template<typename T, Layout L> requires Scalar<T>
+    template<typename E>
+    std::vector<T, UninitAlignedAllocator<T>> Matrix<T, L>::build_lowered_(const E& e) {
+        detail::MatLowerWS<T, L> ws;
+        auto low = detail::lower_mat(e, ws);
+        return fill_construct(e.rows(), e.cols(), [&low](size_t i, size_t j) { return static_cast<T>(low(i, j)); });
     };
 
     namespace detail {

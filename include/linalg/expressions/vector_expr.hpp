@@ -16,6 +16,7 @@ namespace linalg {
 
         /// @brief Elementwise-classification opt-in: see `MatRef` in matrix_expr.hpp.
         static constexpr bool is_elementwise = true;
+        static constexpr bool has_terminal = false;
 
         /// @brief Constructor from reference.
         /// @param v The reference to be assigned.
@@ -47,7 +48,8 @@ namespace linalg {
         VectorView<T, Mutable> view;
 
         /// @brief Elementwise-classification opt-in: see `MatRef` in matrix_expr.hpp.
-        static constexpr bool is_elementwise = true;
+        static constexpr bool is_elementwise = false;
+        static constexpr bool has_terminal = false;
 
         /// @brief Constructor from a given view.
         /// @param v The view.
@@ -89,7 +91,8 @@ namespace linalg {
         detail::operand_t<E1> e1;
         detail::operand_t<E2> e2;
 
-        static constexpr bool is_elementwise = true;
+        static constexpr bool is_elementwise = detail::expr_is_elementwise_v<E1> && detail::expr_is_elementwise_v<E2>;
+        static constexpr bool has_terminal = detail::expr_has_terminal_v<E1> || detail::expr_has_terminal_v<E2>;
 
         VecAddExpr(const E1& a, const E2& b) : e1(a), e2(b) { BOUNDS_CHECK(a.size() == b.size()); };
 
@@ -116,7 +119,8 @@ namespace linalg {
         detail::operand_t<E1> e1;
         detail::operand_t<E2> e2;
 
-        static constexpr bool is_elementwise = true;
+        static constexpr bool is_elementwise = detail::expr_is_elementwise_v<E1> && detail::expr_is_elementwise_v<E2>;
+        static constexpr bool has_terminal = detail::expr_has_terminal_v<E1> || detail::expr_has_terminal_v<E2>;
 
         VecSubExpr(const E1& a, const E2& b) : e1(a), e2(b) { BOUNDS_CHECK(a.size() == b.size()); };
 
@@ -144,7 +148,8 @@ namespace linalg {
         detail::operand_t<E1> e1;
         detail::operand_t<E2> e2;
 
-        static constexpr bool is_elementwise = true;
+        static constexpr bool is_elementwise = detail::expr_is_elementwise_v<E1> && detail::expr_is_elementwise_v<E2>;
+        static constexpr bool has_terminal = detail::expr_has_terminal_v<E1> || detail::expr_has_terminal_v<E2>;
 
         VecMulExpr(const E1& a, const E2& b) : e1(a), e2(b) { BOUNDS_CHECK(a.size() == b.size()); };
 
@@ -171,7 +176,8 @@ namespace linalg {
         detail::operand_t<E1> e1;
         detail::operand_t<E2> e2;
 
-        static constexpr bool is_elementwise = true;
+        static constexpr bool is_elementwise = detail::expr_is_elementwise_v<E1> && detail::expr_is_elementwise_v<E2>;
+        static constexpr bool has_terminal = detail::expr_has_terminal_v<E1> || detail::expr_has_terminal_v<E2>;
 
         VecDivExpr(const E1& a, const E2& b) : e1(a), e2(b) { BOUNDS_CHECK(a.size() == b.size()); };
 
@@ -198,7 +204,8 @@ namespace linalg {
         S scalar;
         detail::operand_t<E> expr;
 
-        static constexpr bool is_elementwise = true;
+        static constexpr bool is_elementwise = detail::expr_is_elementwise_v<E>;
+        static constexpr bool has_terminal = detail::expr_has_terminal_v<E>;
 
         ScVecMulExpr(S s, const E& e) : scalar(s), expr(e) {};
 
@@ -208,7 +215,7 @@ namespace linalg {
         /// @param i Index.
         /// @return Product at the given index: `scalar * expr(i)`
         LINALG_INLINE
-        auto operator()(size_t i) const { return scalar * expr(i); };
+        auto operator()(size_t i) const { return detail::scalar_mul(expr(i), scalar); };
 
         /// @brief Aliasing detection utility.
 		/// @param p Wildcard pointer.
@@ -228,6 +235,7 @@ namespace linalg {
 
         // NOT elementwise: each output entry reduces over an entire row of `mat`.
         static constexpr bool is_elementwise = false;
+        static constexpr bool has_terminal = true;
 
         GemvExpr(const EM& m, const EV& v) : mat(m), vec(v) { BOUNDS_CHECK(mat.cols() == v.size()); };
 
@@ -259,7 +267,8 @@ namespace linalg {
         S scalar;
         detail::operand_t<E> expr;
 
-        static constexpr bool is_elementwise = true;
+        static constexpr bool is_elementwise = detail::expr_is_elementwise_v<E>;
+        static constexpr bool has_terminal = detail::expr_has_terminal_v<E>;
 
         ScVecDiv(S s, const E& e) : scalar(s), expr(e) {};
 
@@ -269,7 +278,7 @@ namespace linalg {
         /// @param i Index.
         /// @return Product at the given index: `scalar / expr(i)`
         LINALG_INLINE
-        auto operator()(size_t i) const { return scalar / expr(i); };
+        auto operator()(size_t i) const { return detail::scalar_div(scalar, expr(i)); };
 
         /// @brief Aliasing detection utility.
 		/// @param p Wildcard pointer.
@@ -285,7 +294,8 @@ namespace linalg {
 
     template<typename S, typename E> requires Scalar<S>
     auto operator/(const VecExpr<E>& e, S s) {
-        return ScVecMulExpr<decltype(S(1) / s), E>(S(1) / s, e.self());
+        using Inv = detail::inverse_type_t<S>;
+    return ScVecMulExpr<Inv, E>(Inv(1) / static_cast<Inv>(s), e.self());
     };
 
     /// @brief Unary expression for applying elementwise operations/functions on vectors.
@@ -296,7 +306,8 @@ namespace linalg {
         F func;
         detail::operand_t<E> expr;
 
-        static constexpr bool is_elementwise = true;
+        static constexpr bool is_elementwise = detail::expr_is_elementwise_v<E>;
+        static constexpr bool has_terminal = detail::expr_has_terminal_v<E>;
 
         UnaryVecExpr(F f, const E& e) : func(f), expr(e) {};
 
@@ -326,6 +337,7 @@ namespace linalg {
 
         // NOT elementwise: each output entry reduces over an entire column of `mat`.
         static constexpr bool is_elementwise = false;
+        static constexpr bool has_terminal = true;
 
         VgemExpr(const EV& v, const EM& m) : vec(v), mat(m) { BOUNDS_CHECK(vec.size() == m.rows()); };
 

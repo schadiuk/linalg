@@ -50,7 +50,25 @@ namespace linalg {
             };
             return buf;
         };
+        /// @brief Builds the flat buffer for `Matrix(const MatExpr&)`. Trees containing BLAS terminals are lowered first.
+        template<typename E>
+        static std::vector<T, UninitAlignedAllocator<T>> build_flat_(const E& e) {
+            if constexpr (detail::expr_has_terminal_v<E>) return build_lowered_(e);
+            else return fill_construct(e.rows(), e.cols(), [&e](size_t i, size_t j) { return static_cast<T>(e(i, j)); });
+        };
+
+        /// @brief Lowered evaluation (defined in level3.hpp): terminals -> temporaries, then one elementwise pass.
+        template<typename E>
+        static std::vector<T, UninitAlignedAllocator<T>> build_lowered_(const E& e);
+
+        /// @brief Lowered assignment (defined in level3.hpp).
+        template<typename E>
+        void assign_lowered_(const E& e);
+
     public:
+        /// @brief Elementwise classification: an owning matrix read at `(i, j)` is the very cell being written at `(i, j)`.
+        static constexpr bool is_elementwise = true;
+
         /// @brief Empty matrix constructor. 
         /// @param m Row count.
         /// @param n Column count.
@@ -68,7 +86,7 @@ namespace linalg {
         /// @param val Placeholder value.
         template<typename E>
         Matrix(const MatExpr<E>& expr, const T& val = T(0)) : rows_(expr.rows()), cols_(expr.cols()), stride_(L == Layout::RowMajor ? expr.cols() : expr.rows()),
-            data_(fill_construct(expr.rows(), expr.cols(), [&e = expr.self()](size_t i, size_t j) { return static_cast<T>(e(i, j)); })) {};;
+            data_(build_flat_(expr.self())) {};
 
         /// @brief Constructor from a given `MatrixView`.
         /// @tparam Trans Transposition flag required by the view.
@@ -206,6 +224,11 @@ namespace linalg {
         Matrix<T, L>& operator=(const MatExpr<E>& expr) {
             const auto& e = expr.self();
             BOUNDS_CHECK(this->rows_ == e.rows() && this->cols_ == e.cols());
+            if constexpr (detail::expr_has_terminal_v<E>) {
+                // BLAS terminals read the destination before it is written: evaluate them into temporaries first.
+                assign_lowered_(e);
+                return *this;
+            } else {
             const void* data_ptr = data_.data();
             const size_t data_bytes = data_.size() * sizeof(T);
 
@@ -246,6 +269,7 @@ namespace linalg {
                 };
             };
             return *this;
+            }
         };
 
 		/// @brief Aliasing detection utility.
@@ -441,6 +465,17 @@ namespace linalg {
         Matrix(const MatSubExpr<GemmExpr<Ea, Eb>, E>& expr);
         template<typename Ea, typename Eb, typename E>
         Matrix<T, L>& operator=(const MatSubExpr<GemmExpr<Ea, Eb>, E>& expr);
+
+        // GEMM +- GEMM: both partial specialisations above match, which is ambiguous; this one is more specialised than either.
+        template<typename Ea, typename Eb, typename Ec, typename Ed>
+        Matrix(const MatAddExpr<GemmExpr<Ea, Eb>, GemmExpr<Ec, Ed>>& expr);
+        template<typename Ea, typename Eb, typename Ec, typename Ed>
+        Matrix<T, L>& operator=(const MatAddExpr<GemmExpr<Ea, Eb>, GemmExpr<Ec, Ed>>& expr);
+
+        template<typename Ea, typename Eb, typename Ec, typename Ed>
+        Matrix(const MatSubExpr<GemmExpr<Ea, Eb>, GemmExpr<Ec, Ed>>& expr);
+        template<typename Ea, typename Eb, typename Ec, typename Ed>
+        Matrix<T, L>& operator=(const MatSubExpr<GemmExpr<Ea, Eb>, GemmExpr<Ec, Ed>>& expr);
 
     private:
         template<typename ESeed, typename Ea, typename Eb>

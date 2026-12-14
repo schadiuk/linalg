@@ -10,6 +10,11 @@ namespace linalg {
     class VectorView : public VecExpr<VectorView<T, Mutable>> {
         using Ptr = std::conditional_t<Mutable, T*, const T*>;
     public:
+        /// @brief Elementwise classification. A view may be offset/strided relative to any destination sharing its buffer,
+        /// so "same index => same cell" cannot be assumed; overlap is decided at run time through `depends_on`.
+        static constexpr bool is_elementwise = false;
+        static constexpr bool has_terminal = false;
+
         /// @brief Read-only constructor from a const `Vector`.
 		/// @param vec The vector.
         explicit VectorView(const Vector<T>& vec) requires (!Mutable) : data_(vec.data()), size_(vec.size()), stride_(1) {};
@@ -82,6 +87,12 @@ namespace linalg {
             const auto& e = expr.self();
             BOUNDS_CHECK(size_ == e.size());
 
+            if constexpr (detail::expr_has_terminal_v<E>) {
+                // BLAS terminals: evaluate through the (lowering) Vector constructor, then copy out.
+                const Vector<T> tmp(e);
+                for (size_t i = 0; i < size_; ++i) (*this)(i) = tmp[i];
+                return *this;
+            }
             constexpr bool elementwise = detail::expr_is_elementwise_v<E>;
             const bool depends = !elementwise && e.depends_on(static_cast<const void*>(data_), memory_span());
             if (depends) {

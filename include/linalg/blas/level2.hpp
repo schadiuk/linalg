@@ -3,6 +3,7 @@
 #include <linalg/expressions/matrix_expr.hpp>
 #include <linalg/blas/level1.hpp>
 #include <optional>
+#include <deque>
 
 namespace linalg {
     namespace detail {
@@ -904,5 +905,87 @@ namespace linalg {
             vgem(expr.vec, expr.mat, *this);
         };
         return *this;
+    };
+
+    namespace detail {
+        /// @brief Workspace for lowering vector trees: owns the temporaries that BLAS terminals are evaluated into.
+        /// `std::deque` keeps element addresses stable while terminals are appended.
+        template<typename T>
+        struct VecLowerWS { std::deque<Vector<T>> store; };
+
+        // Leaves: kept as they are (owning vectors are wrapped in a non-owning `VecRef`).
+        template<typename T, typename U>
+        LINALG_INLINE VecRef<U> lower_vec(const Vector<U>& v, VecLowerWS<T>&) { return VecRef<U>(v); };
+        template<typename T, typename U>
+        LINALG_INLINE VecRef<U> lower_vec(const VecRef<U>& v, VecLowerWS<T>&) { return v; };
+        template<typename T, typename U, bool M>
+        LINALG_INLINE VectorView<U, M> lower_vec(const VectorView<U, M>& v, VecLowerWS<T>&) { return v; };
+        template<typename T, typename U, bool M>
+        LINALG_INLINE VecViewRef<U, M> lower_vec(const VecViewRef<U, M>& v, VecLowerWS<T>&) { return v; };
+
+        // Terminals: evaluated now, by BLAS, into a workspace temporary. Their operands are not descended into.
+        template<typename T, typename EM, typename EV>
+        VecRef<T> lower_vec(const GemvExpr<EM, EV>& n, VecLowerWS<T>& ws) {
+            ws.store.emplace_back(n);
+            return VecRef<T>(ws.store.back());
+        };
+        template<typename T, typename EV, typename EM>
+        VecRef<T> lower_vec(const VgemExpr<EV, EM>& n, VecLowerWS<T>& ws) {
+            ws.store.emplace_back(n);
+            return VecRef<T>(ws.store.back());
+        };
+
+        // Interior nodes: rebuilt over lowered children.
+        template<typename T, typename E1, typename E2>
+        auto lower_vec(const VecAddExpr<E1, E2>& n, VecLowerWS<T>& ws) {
+            auto a = lower_vec(n.e1, ws); auto b = lower_vec(n.e2, ws);
+            return VecAddExpr<decltype(a), decltype(b)>(a, b);
+        };
+        template<typename T, typename E1, typename E2>
+        auto lower_vec(const VecSubExpr<E1, E2>& n, VecLowerWS<T>& ws) {
+            auto a = lower_vec(n.e1, ws); auto b = lower_vec(n.e2, ws);
+            return VecSubExpr<decltype(a), decltype(b)>(a, b);
+        };
+        template<typename T, typename E1, typename E2>
+        auto lower_vec(const VecMulExpr<E1, E2>& n, VecLowerWS<T>& ws) {
+            auto a = lower_vec(n.e1, ws); auto b = lower_vec(n.e2, ws);
+            return VecMulExpr<decltype(a), decltype(b)>(a, b);
+        };
+        template<typename T, typename E1, typename E2>
+        auto lower_vec(const VecDivExpr<E1, E2>& n, VecLowerWS<T>& ws) {
+            auto a = lower_vec(n.e1, ws); auto b = lower_vec(n.e2, ws);
+            return VecDivExpr<decltype(a), decltype(b)>(a, b);
+        };
+        template<typename T, typename S, typename E>
+        auto lower_vec(const ScVecMulExpr<S, E>& n, VecLowerWS<T>& ws) {
+            auto a = lower_vec(n.expr, ws);
+            return ScVecMulExpr<S, decltype(a)>(n.scalar, a);
+        };
+        template<typename T, typename S, typename E> requires Scalar<S>
+        auto lower_vec(const ScVecDiv<S, E>& n, VecLowerWS<T>& ws) {
+            auto a = lower_vec(n.expr, ws);
+            return ScVecDiv<S, decltype(a)>(n.scalar, a);
+        };
+        template<typename T, typename F, typename E>
+        auto lower_vec(const UnaryVecExpr<F, E>& n, VecLowerWS<T>& ws) {
+            auto a = lower_vec(n.expr, ws);
+            return UnaryVecExpr<F, decltype(a)>(n.func, a);
+        };
+    };
+
+    template<typename T> requires Scalar<T>
+    template<typename E>
+    void Vector<T>::assign_lowered_(const E& e) {
+        detail::VecLowerWS<T> ws;
+        auto low = detail::lower_vec(e, ws);   // every BLAS terminal is complete here, before `*this` is written.
+        *this = low;                           // `low` has no terminals: elementwise / aliasing-checked path.
+    };
+
+    template<typename T> requires Scalar<T>
+    template<typename E>
+    std::vector<T, UninitAlignedAllocator<T>> Vector<T>::build_lowered_(const E& e) {
+        detail::VecLowerWS<T> ws;
+        auto low = detail::lower_vec(e, ws);
+        return fill_construct(e.size(), [&low](size_t i) { return static_cast<T>(low(i)); });
     };
 };

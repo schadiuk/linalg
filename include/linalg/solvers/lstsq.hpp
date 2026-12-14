@@ -20,9 +20,11 @@ namespace linalg {
     };
 
     namespace detail {
+        // Rank-detection tolerance.
+        template<typename T>
         LINALG_INLINE double auto_tol(size_t m, size_t n, const Vector<double>& s) {
             const double smax = (s.size() > 0) ? s[0] : 0.0;
-            return static_cast<double>(std::max(m, n)) * std::numeric_limits<double>::epsilon() * smax;
+            return static_cast<double>(std::max(m, n)) * static_cast<double>(std::numeric_limits<real_type_t<T>>::epsilon()) * smax;
         };
 
         // Solve R[0:r, 0:r] * sol[0:r] = rhs[0:r] by back-substitution (in-place).
@@ -83,10 +85,9 @@ namespace linalg {
 
         Vector<T> x(n, T(0));
         for (size_t j = 0; j < n; ++j) x[res.piv[j]] = xp[j];
-        // Residual: |b - Q * c|^2 = |b|^2 - |c|^2.
         double nb2 = 0.0, nc2 = 0.0;
         for (size_t i = 0; i < m; ++i) nb2 += std::norm(b[i]);
-        for (size_t i = 0; i < k; ++i) nc2 += std::norm(c[i]);
+        for (size_t i = 0; i < static_cast<size_t>(r) && i < k; ++i) nc2 += std::norm(c[i]);
         const double residual = (nb2 > nc2) ? nb2 - nc2 : 0.0;
 
         return { std::move(x), residual, r };
@@ -124,7 +125,7 @@ namespace linalg {
         for (size_t j = 0; j < nrhs; ++j) {  // Note: fixed loop var (was using n)
             double nb2 = 0.0, nc2 = 0.0;
             for (size_t i = 0; i < m; ++i) nb2 += std::norm(B(i, j));
-            for (size_t i = 0; i < k; ++i) nc2 += std::norm(C(i, j));
+            for (size_t i = 0; i < static_cast<size_t>(r) && i < k; ++i) nc2 += std::norm(C(i, j));
             residuals[j] = (nb2 > nc2) ? nb2 - nc2 : 0.0;
         };
 
@@ -162,24 +163,26 @@ namespace linalg {
         BOUNDS_CHECK(b.size() == m);
         SVDResult<T, L> res = svd(A);
         const size_t k = res.s.size();
-        if (tol < 0.0) tol = detail::auto_tol(m, n, res.s);
+        if (tol < 0.0) tol = detail::auto_tol<T>(m, n, res.s);
 
         Vector<T> c(k, T(0));
         gemv(T(1), hermitian(res.U), expr(b), T(0), c);
 
         Vector<T> y(k, T(0));
         int rank = 0;
+        double nc2 = 0.0;
         for (size_t i = 0; i < k; ++i) {
             if (res.s[i] <= tol) continue;
             y[i] = c[i] / static_cast<T>(res.s[i]);
+            nc2 += std::norm(c[i]);
             ++rank;
         };
 
         Vector<T> x(n, T(0));
         gemv(T(1), expr(res.V), expr(y), T(0), x);
 
-        const double nb = nrm2(expr(b)), nc = nrm2(expr(c));
-        const double residual = (nb * nb > nc * nc) ? nb * nb - nc * nc : 0.0;
+        const double nb = nrm2(expr(b));
+        const double residual = (nb * nb > nc2) ? nb * nb - nc2 : 0.0;
  
         return { std::move(x), residual, rank };
     };
@@ -196,7 +199,7 @@ namespace linalg {
         BOUNDS_CHECK(B.rows() == m);
         SVDResult<T, L> res = svd(A);
         const size_t k = res.s.size();
-        if (tol < 0.0) tol = detail::auto_tol(m, n, res.s);
+        if (tol < 0.0) tol = detail::auto_tol<T>(m, n, res.s);
 
         Matrix<T, L> C(k, nrhs, T(0));
         gemm(T(1), hermitian(res.U), expr(B), T(0), C);
@@ -224,8 +227,7 @@ namespace linalg {
                 double nb2 = 0.0, nc2 = 0.0;
                 LINALG_VECTORIZE
                 for (size_t i = 0; i < m; ++i) nb2 += std::norm(B(i, j));
-                LINALG_VECTORIZE
-                for (size_t i = 0; i < k; ++i) nc2 += std::norm(C(i, j));
+                for (size_t i = 0; i < k; ++i) if (inv_s[i] != T(0)) nc2 += std::norm(C(i, j));
                 residuals[j] = (nb2 > nc2) ? nb2 - nc2 : 0.0;
             };
         });
@@ -310,7 +312,7 @@ namespace linalg {
         const size_t m = A.rows(), n = A.cols();
         SVDResult<T, L> res = svd(A);
         const size_t k = res.s.size();
-        if (tol < 0.0) tol = detail::auto_tol(m, n, res.s);
+        if (tol < 0.0) tol = detail::auto_tol<T>(m, n, res.s);
 
         std::vector<T> inv_s(k, T(0));
         for (size_t i = 0; i < k; ++i)
