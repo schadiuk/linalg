@@ -4,8 +4,6 @@
 #include <linalg/norms/matrix_norms.hpp>
 
 namespace linalg {
-    enum class QRMode {Reduced, Complete, R};
-
     // Publicly-visible QR decomposition package.
     template<typename T, Layout LL>
     struct QRResult {
@@ -184,12 +182,14 @@ namespace linalg {
 
     /// @brief Householder QR decomposition.
     /// @param A Matrix to be decomposed.
-    /// @param mode Algorithm mode (default is Reduced).
+    /// @param mode Algorithm mode (`reduced` by default, `complete`, `R`).
     /// @param pivoting Pivoting flag for rank-revealing factorisation.
     /// @param tol Rank-detection tolerance.
     /// @return `QRResult` structure.
     template<typename T, Layout L = Layout::RowMajor>
-    QRResult<T, L> qr(const Matrix<T, L>& A, QRMode mode = QRMode::Reduced, bool pivoting = false, double tol = -1.0) {
+    QRResult<T, L> qr(const Matrix<T, L>& A, std::string mode = "reduced", bool pivoting = false, double tol = -1.0) {
+        std::vector<std::string> modes = {"reduced", "complete", "R"};
+        if (std::find(modes.begin(), modes.end(), mode) == modes.end()) throw std::invalid_argument("Unrecognised mode: '" + mode + "'.");
         const size_t m = A.rows();
         const size_t n = A.cols();
         const size_t K = std::min(m, n);
@@ -286,15 +286,15 @@ namespace linalg {
             };
         };
         // Extract R.
-        const size_t r_rows = (mode == QRMode::Complete) ? m : K;
+        const size_t r_rows = (mode == "complete") ? m : K;
         Matrix<T, L> R(r_rows, n, T(0));
         for (size_t i = 0; i < r_rows && i < m; ++i)
             LINALG_VECTORIZE
             for (size_t j = i; j < n; ++j) R(i, j) = W(i, j);
         // Q accumulation.
         Matrix<T, L> Q(0, 0);
-        if (mode != QRMode::R) {
-            const size_t q_cols = (mode == QRMode::Complete) ? m : K;
+        if (mode != "R") {
+            const size_t q_cols = (mode == "complete") ? m : K;
             Q = Matrix<T, L>(m, q_cols, T(0));
             for (size_t i = 0; i < q_cols; ++i) Q(i, i) = T(1);
             // Apply H_{K-1}, H_{K-2},..., H_0 from the left
@@ -332,7 +332,7 @@ namespace linalg {
     /// @return `QRResult` structure.
     template<typename T, Layout L>
     QRResult<T, L> qr_reduced(const Matrix<T, L>& A) { 
-        return qr(A, QRMode::Reduced,  false);
+        return qr(A, "reduced",  false);
     };
 
     /// @brief Completed QR factorisation.
@@ -340,7 +340,7 @@ namespace linalg {
     /// @return `QRResult` structure.
     template<typename T, Layout L>
     QRResult<T, L> qr_complete(const Matrix<T, L>& A) { 
-        return qr(A, QRMode::Complete, false);
+        return qr(A, "complete", false);
     };
     
     /// @brief R-only acquisition.
@@ -348,7 +348,7 @@ namespace linalg {
     /// @return `QRResult` structure.
     template<typename T, Layout L>
     QRResult<T, L> qr_r(const Matrix<T, L>& A) { 
-        return qr(A, QRMode::R, false);
+        return qr(A, "R", false);
     };
 
     /// @brief  Column-pivoted rank-revealing QR decomposition.
@@ -358,6 +358,6 @@ namespace linalg {
     /// @note Passing negative value as `tol` triggers auto-tolerance.
     template<typename T, Layout L>
     QRResult<T, L> qr_pivoted(const Matrix<T, L>& A, double tol = -1.0) {
-        return qr(A, QRMode::Reduced, true, tol);
+        return qr(A, "reduced", true, tol);
     };
 };
