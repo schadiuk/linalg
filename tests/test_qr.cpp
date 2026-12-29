@@ -27,7 +27,7 @@ void t_qr_reduced_complete_r(size_t m, size_t n) {
     EXPECT(residual_small(ronly.R, red.R, 1e-6));
 
     // Generic qr() with explicit args.
-    QRResult<T, L> g = qr(A, QRMode::Reduced, false, -1.0);
+    QRResult<T, L> g = qr(A, "reduced", false, -1.0);
     EXPECT(residual_small(g.R, red.R, 1e-6));
 
     // MatExpr overload.

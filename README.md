@@ -16,12 +16,14 @@ An educational header-based C++ linear algebra library revolving around lazy exp
 - [Benchmarking](#benchmarking)
 ---
 ## Overview
-`linalg` provides dense vector and matrix operations with zero memory overhead lazy evaluation, GEMM and a custom-built parallel execution infrastructure. The library targets to explore typical numerical methods workflows where control over memory layout, precision and performance meet intuitive syntax with no external dependencies.
+`linalg` provides dense vector and matrix operations with lazy evaluation, BLAS and a custom-built parallel execution infrastructure. The library targets to explore typical numerical methods workflows where control over memory layout, precision and performance meet intuitive syntax with no external dependencies.
 
 ### Features
 - **Header-only**: including a single header file is the only setup needed.
 - **Expression templates**: arithmetic expressions (eg. `alpha * A - beta * B * C`) are lazy and allocation-free until assigned.
 - **BLAS**: optimised, CPU-friendly kernels for `gemv`, `gemm`, `trsv`, `trsm` and many more operations.
+- **Decompositions**: Cholesky, LU, QR, Schur, bidiagonal, and singular value matrix factorisations.
+- **Solvers**: linear systems, eigen-, and robust least-squares solvers are implemented.
 - **Parallelisation**: a singleton `ThreadPool` dispatches work across all hardware threads with thresholds preventing overhead on smaller problems.
 - **Aligned storage**: every allocation is 64-byte aligned by means of `AlignedAllocator`, enabling auto-vectorisation.
 - **Copy-free views**: `VectorView` and `MatrixView` provide zero-overhead windows, transpositions and conjugations.
@@ -164,12 +166,7 @@ Other operations, supported by the expression infrastructure.
 | Upper triangle extraction | `triu(A, k)` | k-offset from main diagonal, default is 0. |
 | Lower triangle extraction | `tril(A, k)` | k-offset, default is 0. |
 
-*Note:* for large matrices (or chained multiply-add expressions) it is recommended to use the optimised [`gemm`](/reference/BLAS.md#gemm-general-matrix-matrix-product) BLAS call directly.
-### Wrapping in expressions
-Optionally use `expr()` to wrap a storage object so it participates expression algebra:
-```cpp
-Vector<double> v = expr(A) * expr(b) + expr(c); // Enforces lazy evaluation.
-```
+*Note:* for large matrices (or chained multiply-add expressions) it is recommended to use the optimised [`gemm`](/reference/BLAS.md#gemm-general-matrix-matrix-product) BLAS call directly, as evaluation of such expressions is performed by means of calling the kernel on materialised sub-expressions.
 
 ---
 ## Operations/utility functions
@@ -216,14 +213,12 @@ Matrix<T> L = tril(A, -1); // Strict lower triangle.
 There are present matrix and vector norms, unified by common dispatch convention via `norm` function. List of them, indexed by `kind` argument, could be found in the table below.
 | Norm kind | Vector norm | Matrix norm | Notes |
 | --- | --- | --- | --- |
-| `0` | Number of non-zero entries. | None | L0 pseudo-norm. |
-| `1` | Absolute value sum. | Maximum absolute column sum. | L1 norm. |
-| `2` | Square root of the sum of all elements' squares. | Largest singular value (computed via power iteration). | L2 norm (alternatively, `fro` for vectors). |
-| `fro` | Same as above. | Square root of the sum of all elements' squares. | Frobenius norm. |
-| `inf` | Maximum absolute entry. | Maximum absolute row sum. | Infinity norm. |
-| `-inf`* | Smallest absolute entry. | Minimum absolute row sum. | Negative infinity "norm". |
-
-**Note:* the `kind` convention was adopted from `linalg.norm` utility present in `NumPy`, hence existence of `-inf` pseudo-norms (cf. the [documentation](https://numpy.org/doc/stable/reference/generated/numpy.linalg.norm.html)).
+| `"0"` | Number of non-zero entries. | None | L0 pseudo-norm. |
+| `"1"` | Absolute value sum. | Maximum absolute column sum. | L1 norm. |
+| `"2"` | Square root of the sum of all elements' squares. | Largest singular value (computed via power iteration). | L2 norm (alternatively, `"fro"` for vectors). |
+| `"fro"` | Same as above. | Square root of the sum of all elements' squares. | Frobenius norm. |
+| `"inf"` | Maximum absolute entry. | Maximum absolute row sum. | Infinity norm. |
+| `"-inf"` | Smallest absolute entry. | Minimum absolute row sum. | Negative infinity pseudo-norm. |
 
 ### Least squares
 The library offers solvers that deal with over- and underdetermined systems of linear equations. The dedicated function, `lstsq()` allows driver selection: `svd` (the default) or `qr` (faster, sparse basic solution). 
@@ -324,12 +319,12 @@ auto Ainv = lu_inverse(res); // Inverse.
 ### QR factorisation
 Householder QR with optional column pivoting. Uses a blocked compact-WY update for large matrices. Finds matrices satisfying: $AP = QR$ (note the column permutation - opposite convention from LU).
 
-`qr()` master function accepts a range of `QRMode` values:
+`qr()` master function accepts a range of `mode` values:
 | Value | $Q$ shape | Use case |
 |---|---|---|
-| `QRMode::Reduced` | $m \times \min(m,n)$ | Default; economy decomposition. |
-| `QRMode::Complete` | $m \times m$ | Full orthonormal basis. |
-| `QRMode::R` |  | R only; fastest. |
+| `"reduced"` | $m \times \min(m,n)$ | Default; economy decomposition. |
+| `"complete"` | $m \times m$ | Full orthonormal basis. |
+| `"R"` |  | R only; fastest. |
 ```cpp
 // Modes:
 auto res = qr(A); // Reduced QR (default).
@@ -339,7 +334,7 @@ auto res = qr_pivoted(A); // Column-pivoted.
 auto res = qr_pivoted(A, tol); // With explicit rank tolerance set.
  
 // Fine-grained control, returns QRResult<T, L>.
-auto res = qr(A, QRMode::Reduced, /*pivoting=*/true, /*tol=*/-1.0);
+auto res = qr(A, "reduced", /*pivoting=*/true, /*tol=*/-1.0);
  
 res.Q       // Orthonormal factor (m * min(m,n) for Reduced).
 res.R       // Upper triangular factor.
@@ -394,7 +389,7 @@ Here $\Sigma = diag(s_0, \ldots, s_{k-1})$, with singular values sorted in desce
   res.V // Right reflector product (empty here).
   ```
 
-  Using the function with `accumulate_uv` parameter set to `false` allows to compute the singular values directly using fast `dqds` algorithm (Differential Quotient-Difference with shifts):
+  Using the function with `accumulate_uv` parameter set to `false` allows to compute the singular values directly using fast, yet somewhat less precise, `dqds` algorithm (Differential Quotient-Difference with Shifts):
   ```cpp
   Vector<double> = dqds(res.d, res.e);
   ```

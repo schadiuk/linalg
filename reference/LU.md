@@ -89,26 +89,6 @@ $$P = \tau_{k-1} \cdots \tau_1 \tau_0$$
 
 where $\tau_j$ is applied first (rightmost in the product). Applying the swaps left-to-right in `lu_solve` (in order $j = 0, 1, \ldots, k-1$) replays this composition faithfully.
 
-**Recovering $P$ as a matrix.** The `piv_to_P` reconstruction:
-```cpp
-Matrix<T, L> P = Matrix<T, L>::identity(m);
-for (size_t i = 0; i < piv.size(); ++i)
-    if (piv[i] != i)
-        for (size_t j = 0; j < m; ++j)
-            std::swap(P(i, j), P(piv[i], j));
-return P;
-```
-
-accumulates the permutation by applying each swap to the current $P$ in order. This is equivalent to left-multiplying the identity by $\tau_0, \tau_1, \ldots$ in sequence, which builds $\tau_{k-1} \cdots \tau_0 \cdot I = P$.
-
-**Sign of the permutation.** The determinant of $P$ is $\pm 1$, namely  $(-1)^s$ where $s$ is the minimum number of transpositions needed to express $P$. Every permutation decomposes uniquely (up to ordering) into disjoint cycles; an $\ell$-cycle requires exactly $\ell - 1$ transpositions, contributing $(-1)^{\ell-1}$ to the sign. Summing over all $c$ cycles:
-
-$$\det P = (-1)^{\sum_{\text{cycles}} (\ell_i - 1)} = (-1)^{n - c}$$
-
-since $\sum_i \ell_i = n$ (every element belongs to exactly one cycle). This is the formula used in `lu_det`.
-
-**Why counting fixed points is wrong:** a naive approach is to count the number of entries $j$ where `piv[j] != j`, treating each as one transposition. But a 3-cycle (i.e. $a \to b \to c \to a$) has 3 non-fixed points yet decomposes into exactly 2 transpositions: $(a\,c) \circ (a\,b)$. The naive count gives 3 transpositions, flipping the sign.
-
 ### 1.4 Blocked LU: Schur complement
 
 The blocked algorithm's correctness rests on the **Schur complement identity**. After processing the first block column of width $k_b$, suppose the working matrix has been factored so that:

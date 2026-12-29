@@ -4,8 +4,6 @@
 #include <linalg/norms/matrix_norms.hpp>
 
 namespace linalg {
-    enum class QRMode {Reduced, Complete, R};
-
     // Publicly-visible QR decomposition package.
     template<typename T, Layout LL>
     struct QRResult {
@@ -184,12 +182,14 @@ namespace linalg {
 
     /// @brief Householder QR decomposition.
     /// @param A Matrix to be decomposed.
-    /// @param mode Algorithm mode (default is Reduced).
+    /// @param mode Algorithm mode (`reduced` by default, `complete`, `R`).
     /// @param pivoting Pivoting flag for rank-revealing factorisation.
     /// @param tol Rank-detection tolerance.
     /// @return `QRResult` structure.
     template<typename T, Layout L = Layout::RowMajor>
-    QRResult<T, L> qr(const Matrix<T, L>& A, QRMode mode = QRMode::Reduced, bool pivoting = false, double tol = -1.0) {
+    QRResult<T, L> qr(const Matrix<T, L>& A, std::string mode = "reduced", bool pivoting = false, double tol = -1.0) {
+        std::vector<std::string> modes = {"reduced", "complete", "R"};
+        if (std::find(modes.begin(), modes.end(), mode) == modes.end()) throw std::invalid_argument("Unrecognised mode: '" + mode + "'.");
         const size_t m = A.rows();
         const size_t n = A.cols();
         const size_t K = std::min(m, n);
@@ -199,13 +199,16 @@ namespace linalg {
         Vector<size_t> piv(n);
         for (size_t j = 0; j < n; ++j) piv[j] = j;
         std::vector<double> col_norms(n, 0.0);
-        if (pivoting)
+        std::vector<double> col_norms0;   // Squared norms at the last exact evaluation.
+        if (pivoting) {
             for (size_t j = 0; j < n; ++j)
                 col_norms[j] = detail::col_norm_sq(W, j, 0);
+            col_norms0 = col_norms;
+        };
         // Auto-tolerance:
         if (tol < 0.0) {
             const double amax = norm(A, "inf");
-            tol = static_cast<double>(std::max(m, n)) * std::numeric_limits<double>::epsilon() * amax;
+            tol = static_cast<double>(std::max(m, n)) * static_cast<double>(std::numeric_limits<detail::real_type_t<T>>::epsilon()) * amax;
         };
         int rank_est = 0;
         // Blocked WY path (non-pivoted, K > QR_BLOCK).
@@ -236,7 +239,8 @@ namespace linalg {
         }
         // Unblocked Level-2 path (pivoted or K <= QR_BLOCK).
         else {
-            static constexpr double RECOMPUTE_THRESH = 1.49e-8; // ~sqrt(std::numeric_limits<double>::epsilon())
+            // Below this the downdated column norm might be unreliable.
+            const double RECOMPUTE_THRESH = std::sqrt(static_cast<double>(std::numeric_limits<detail::real_type_t<T>>::epsilon()));
             for (size_t k = 0; k < K; ++k) {
                 const size_t len = m - k;
                 const size_t ncols = n - k;
@@ -249,6 +253,7 @@ namespace linalg {
                     if (pivot_col != k) {
                         for (size_t i = 0; i < m; ++i) std::swap(W(i, k), W(i, pivot_col));
                         std::swap(col_norms[k], col_norms[pivot_col]);
+                        std::swap(col_norms0[k], col_norms0[pivot_col]);
                         std::swap(piv[k], piv[pivot_col]);
                     };
                     if (std::sqrt(col_norms[k]) <= tol) break;
@@ -267,24 +272,29 @@ namespace linalg {
                 // Incremental squared-norm update with recompute guard:
                 if (pivoting) {
                     for (size_t j = k + 1; j < n; ++j) {
-                        const double rkj_sq = std::norm(W(k, j));
+                        const double rkj_sq = static_cast<double>(std::norm(W(k, j)));
                         if (col_norms[j] <= 0.0) continue;
-                        const double one_minus = 1.0 - rkj_sq / col_norms[j];
-                        col_norms[j] = (one_minus > RECOMPUTE_THRESH) ? col_norms[j] * one_minus : detail::col_norm_sq(W, j, k + 1);
+                        const double one_minus = std::max(0.0, 1.0 - rkj_sq / col_norms[j]);
+                        const double predicted = col_norms[j] * one_minus;
+                        // Trust the downdated value only while it is still a sizeable fraction of the last exactly-computed norm.
+                        if (predicted <= RECOMPUTE_THRESH * col_norms0[j]) {
+                            col_norms[j] = detail::col_norm_sq(W, j, k + 1);
+                            col_norms0[j] = col_norms[j];
+                        } else col_norms[j] = predicted;
                     };
                 };
             };
         };
         // Extract R.
-        const size_t r_rows = (mode == QRMode::Complete) ? m : K;
+        const size_t r_rows = (mode == "complete") ? m : K;
         Matrix<T, L> R(r_rows, n, T(0));
         for (size_t i = 0; i < r_rows && i < m; ++i)
             LINALG_VECTORIZE
             for (size_t j = i; j < n; ++j) R(i, j) = W(i, j);
         // Q accumulation.
         Matrix<T, L> Q(0, 0);
-        if (mode != QRMode::R) {
-            const size_t q_cols = (mode == QRMode::Complete) ? m : K;
+        if (mode != "R") {
+            const size_t q_cols = (mode == "complete") ? m : K;
             Q = Matrix<T, L>(m, q_cols, T(0));
             for (size_t i = 0; i < q_cols; ++i) Q(i, i) = T(1);
             // Apply H_{K-1}, H_{K-2},..., H_0 from the left
@@ -322,7 +332,7 @@ namespace linalg {
     /// @return `QRResult` structure.
     template<typename T, Layout L>
     QRResult<T, L> qr_reduced(const Matrix<T, L>& A) { 
-        return qr(A, QRMode::Reduced,  false);
+        return qr(A, "reduced",  false);
     };
 
     /// @brief Completed QR factorisation.
@@ -330,7 +340,7 @@ namespace linalg {
     /// @return `QRResult` structure.
     template<typename T, Layout L>
     QRResult<T, L> qr_complete(const Matrix<T, L>& A) { 
-        return qr(A, QRMode::Complete, false);
+        return qr(A, "complete", false);
     };
     
     /// @brief R-only acquisition.
@@ -338,7 +348,7 @@ namespace linalg {
     /// @return `QRResult` structure.
     template<typename T, Layout L>
     QRResult<T, L> qr_r(const Matrix<T, L>& A) { 
-        return qr(A, QRMode::R, false);
+        return qr(A, "R", false);
     };
 
     /// @brief  Column-pivoted rank-revealing QR decomposition.
@@ -348,6 +358,6 @@ namespace linalg {
     /// @note Passing negative value as `tol` triggers auto-tolerance.
     template<typename T, Layout L>
     QRResult<T, L> qr_pivoted(const Matrix<T, L>& A, double tol = -1.0) {
-        return qr(A, QRMode::Reduced, true, tol);
+        return qr(A, "reduced", true, tol);
     };
 };

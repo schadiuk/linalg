@@ -123,6 +123,17 @@ namespace linalg {
 
         template<typename E>
         inline constexpr bool expr_is_elementwise_v = expr_is_elementwise<E>::value;
+
+        // BLAS-terminal classifier: a tree "has a terminal" when it contains a node that is evaluated by a BLAS kernel.
+        // Such trees are lowered: every terminal is evaluated into a workspace temporary first, after which the remainder of the tree is a pure elementwise expression over those temporaries.
+        template<typename E, typename V = void>
+        struct expr_has_terminal : std::false_type {};
+
+        template<typename E>
+        struct expr_has_terminal<E, std::void_t<decltype(E::has_terminal)>> : std::bool_constant<E::has_terminal> {};
+
+        template<typename E>
+        inline constexpr bool expr_has_terminal_v = expr_has_terminal<E>::value;
     };
 
     /// @brief Replacement for std::allocator<T>. Every allocation starts on an Align-byte boundary. Default 64 B is one cache line, equivalent to widest AVX-512 store.

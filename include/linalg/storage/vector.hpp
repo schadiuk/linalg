@@ -27,7 +27,25 @@ namespace linalg {
 			return buf;
 		};
 
+		/// @brief Builds the flat buffer for `Vector(const VecExpr&)`. Trees containing BLAS terminals are lowered first.
+		template<typename E>
+		static std::vector<T, UninitAlignedAllocator<T>> build_flat_(const E& e) {
+			if constexpr (detail::expr_has_terminal_v<E>) return build_lowered_(e);
+			else return fill_construct(e.size(), [&e](size_t i) { return static_cast<T>(e(i)); });
+		};
+
+		/// @brief Lowered evaluation (defined in level2.hpp): terminals -> temporaries, then one elementwise pass.
+		template<typename E>
+		static std::vector<T, UninitAlignedAllocator<T>> build_lowered_(const E& e);
+
+		/// @brief Lowered assignment (defined in level2.hpp).
+		template<typename E>
+		void assign_lowered_(const E& e);
+
 	public:
+		/// @brief Elementwise classification: an owning vector read at index `i` is the very cell being written at index `i`.
+		static constexpr bool is_elementwise = true;
+
 		/// @brief Empty vector constructor.
 		/// @param n Size (length) parameter.
 		Vector(size_t n = 0) : data_(fill_construct(n, [](size_t) { return T(); })), size_(n) {};
@@ -46,7 +64,7 @@ namespace linalg {
 		/// @param expr The expression.
 		/// @note A freshly allocated buffer never aliases `expr`so this always constructs directly rather than going through the aliasing-aware `operator=` machinery.
 		template<typename E>
-		Vector(const VecExpr<E>& expr) : data_(fill_construct(expr.size(), [&e = expr.self()](size_t i) { return static_cast<T>(e(i)); })), size_(expr.size()) {};
+		Vector(const VecExpr<E>& expr) : data_(build_flat_(expr.self())), size_(expr.size()) {};
 
 		/// @brief Constructor from a given `VectorView` object.
 		/// @tparam Mutable Mutability indicator.
@@ -68,6 +86,11 @@ namespace linalg {
 		Vector<T>& operator=(const VecExpr<E>& expr) {
 			const auto& e = expr.self();
 			BOUNDS_CHECK(size_ == e.size());
+			if constexpr (detail::expr_has_terminal_v<E>) {
+				// BLAS terminals read the destination before it is written: evaluate them into temporaries first.
+				assign_lowered_(e);
+				return *this;
+			} else {
 			const void* data_ptr = data_.data();
 			const size_t data_bytes = size_ * sizeof(T);
 
@@ -90,6 +113,7 @@ namespace linalg {
 					});
 			};
 			return *this;
+			}
 		};
         
 		/// @brief Aliasing detection utility.

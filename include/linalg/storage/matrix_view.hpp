@@ -16,6 +16,11 @@ namespace linalg {
 	class MatrixView : public MatExpr<MatrixView<T, L, Trans, Conj, Mutable>> {
 		using Ptr = std::conditional_t<Mutable, T*, const T*>;
 	public:
+		/// @brief Elementwise classification. A view may be transposed, offset or strided relative to any destination
+		/// sharing its buffer, so "same index => same cell" cannot be assumed; overlap is decided at run time via `depends_on`.
+		static constexpr bool is_elementwise = false;
+		static constexpr bool has_terminal = false;
+
         /// @brief Read-only constructor from a const `Matrix`.
 		/// @param mat Constant matrix.
     	explicit MatrixView(const Matrix<T, L>& mat) requires (!Mutable) : data_(mat.data()), rows_(mat.rows()), cols_(mat.cols()),
@@ -95,6 +100,14 @@ namespace linalg {
             const auto& e = expr.self();
             BOUNDS_CHECK(rows() == e.rows() && cols() == e.cols());
 
+			if constexpr (detail::expr_has_terminal_v<E>) {
+				// BLAS terminals: evaluate through the (lowering) Matrix constructor, then copy out.
+				const Matrix<T, L> tmp(e);
+				for (size_t i = 0; i < rows(); ++i)
+					for (size_t j = 0; j < cols(); ++j)
+						(*this)(i, j) = tmp(i, j);
+				return *this;
+			}
 			constexpr bool elementwise = detail::expr_is_elementwise_v<E>;
             const bool depends = !elementwise && e.depends_on(static_cast<const void*>(data_), memory_span());
             if (depends) {
